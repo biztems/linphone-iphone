@@ -85,9 +85,9 @@ class ProviderDelegate: NSObject {
 		return providerConfiguration
 	}
 	
-	func reportIncomingCall(call: Call?, uuid: UUID, handle: String, hasVideo: Bool, displayName: String) {
+	func reportIncomingCall(call: Call?, uuid: UUID, handle: CXHandle, hasVideo: Bool, displayName: String) {
 		let update = CXCallUpdate()
-		update.remoteHandle = CXHandle(type: .generic, value: handle)
+		update.remoteHandle = handle
 		update.hasVideo = hasVideo
 		update.localizedCallerName = displayName
 		
@@ -121,7 +121,7 @@ class ProviderDelegate: NSObject {
 					}
 				}
 			} else {
-				Log.error("CallKit: cannot complete incoming call with call-id: [\(callId)] and UUID: [\(uuid.description)] from [\(handle)] caused by [\(error!.localizedDescription)]")
+				Log.error("CallKit: cannot complete incoming call with call-id: [\(callId)] and UUID: [\(uuid.description)] from [\(handle.value)] caused by [\(error!.localizedDescription)]")
 				let code = (error as NSError?)?.code
 				switch code {
 				case CXErrorCodeIncomingCallError.filteredByDoNotDisturb.rawValue:
@@ -139,9 +139,9 @@ class ProviderDelegate: NSObject {
 		}
 	}
 	
-	func updateCall(uuid: UUID, handle: String, hasVideo: Bool = false, displayName: String) {
+	func updateCall(uuid: UUID, handle: CXHandle, hasVideo: Bool = false, displayName: String) {
 		let update = CXCallUpdate()
-		update.remoteHandle = CXHandle(type: .generic, value: handle)
+		update.remoteHandle = handle
 		update.localizedCallerName = displayName
 		update.hasVideo = hasVideo
 		provider.reportCall(with: uuid, updated: update)

@@ -55,6 +55,7 @@ class CoreContext: ObservableObject {
 	var networkStatusIsConnected: Bool = true // updated on core queue
 	
 	private var mCoreDelegate: CoreDelegate!
+	private var mPushDelegate: CoreDelegate?
 	private var actionsToPerformOnCoreQueueWhenCoreIsStarted: [((Core) -> Void)] = []
 	private var callStateCallBacks: [((Call.State) -> Void)] = []
 	private var configuringStateCallBacks: [((ConfiguringState) -> Void)] = []
@@ -511,6 +512,11 @@ class CoreContext: ObservableObject {
 			})
 			
 			self.mCore.addDelegate(delegate: self.mCoreDelegate)
+			// BizVoIP: a call's push names its caller before the INVITE does (TelecomManager)
+			self.mPushDelegate = CoreDelegateStub(onPushNotificationReceived: { (core: Core, payload: String) in
+				TelecomManager.shared.onPushNotificationReceived(core: core, payload: payload)
+			})
+			self.mCore.addDelegate(delegate: self.mPushDelegate!)
 			
 			self.mCore.autoIterateEnabled = true
 			

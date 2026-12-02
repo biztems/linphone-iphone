@@ -124,6 +124,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		let isVideo = intent.callCapability == .videoCall
 		
 		Log.info("[AppDelegate][INStartCallIntent] Generic call intent received for number: \(number) isVideo: \(isVideo)")
+		if TelecomManager.isPlaceholderHandle(number) {
+			Log.warn("[AppDelegate][INStartCallIntent] \(number) is a placeholder, not a caller: nothing to call")
+			return true
+		}
 
 		CoreContext.shared.doOnCoreQueue { core in
 			if let address = core.interpretUrl(url: number, applyInternationalPrefix: LinphoneUtils.applyInternationalPrefix(core: core)) {
@@ -336,6 +340,10 @@ struct RootView: View {
 			let isVideo = intent.callCapability == .videoCall
 			
 			Log.info("[INStartCallIntent] Generic call intent received for number: \(number) isVideo: \(isVideo)")
+			if TelecomManager.isPlaceholderHandle(number) {
+				Log.warn("[INStartCallIntent] \(number) is a placeholder, not a caller: nothing to call")
+				return
+			}
 			
 			coreContext.doOnCoreQueue { core in
 				if let address = core.interpretUrl(url: number, applyInternationalPrefix: LinphoneUtils.applyInternationalPrefix(core: core)) {
