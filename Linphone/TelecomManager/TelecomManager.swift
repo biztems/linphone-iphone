@@ -110,6 +110,54 @@ class TelecomManager: ObservableObject {
 		return emergencyNumbers.contains(national) ? national : nil
 	}
 
+	// BizVoIP: what CallKit shows for the other party, and what iOS's Recents keep. An extension or number of the
+	// default account's own domain is just its user part ("302", "3331234567"), a phone number to iOS, rather than
+	// "sip:302@stanziano.voip.biztems.it", which stanziano's staff didn't want to see (2 Dec 2026). Calling it back
+	// from Recents still works: the INStartCallIntent handlers turn "302" into sip:302@<the default account's domain>
+	// (interpretUrl). An address of any other domain stays whole, so it is called back where it came from.
+	static func callKitHandle(core: Core, address: Address?) -> CXHandle {
+		guard let address = address else { return CXHandle(type: .generic, value: "") }
+		if let user = address.username, !user.isEmpty, let domain = address.domain,
+		   domain == core.defaultAccount?.params?.domain {
+			let isNumber = user.allSatisfy { ($0.isASCII && $0.isNumber) || $0 == "+" }
+			return CXHandle(type: isNumber ? .phoneNumber : .generic, value: user)
+		}
+		return CXHandle(type: .generic, value: address.asStringUriOnly())
+	}
+
+	// BizVoIP: the names a call is shown with before its caller is known: "Calling" here, and the early push
+	// delegate's, while the app has no account yet. Calling one back from iOS's Recents dialled sip:calling@<domain>
+	// (stanziano, 1 Dec 2026), so the INStartCallIntent handlers ignore them.
+	static let callKitPlaceholder = "Calling"
+
+	static func isPlaceholderHandle(_ value: String) -> Bool {
+		let placeholders = [callKitPlaceholder, NSLocalizedString("early_push_unknown_caller", comment: "")]
+		return placeholders.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
+	}
+
+	// BizVoIP: the push that wakes the app for a call names its caller (Flexisip's "from-uri" and "display-name"), but
+	// the SDK reports the call with no address until its INVITE arrives, so CallKit showed the placeholder. A call
+	// that ended before then, as when another phone of the group answered first, stayed in iOS's Recents as "Calling"
+	// (stanziano, 1 Dec 2026). The SDK hands the app the push's payload, as JSON, just after reporting the call: show
+	// its caller at once. The INVITE's own details replace it when it comes, as before.
+	func onPushNotificationReceived(core: Core, payload: String) {
+		guard let data = payload.data(using: .utf8),
+			  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+			  let aps = json["aps"] as? [String: Any],
+			  let callId = aps["call-id"] as? String, !callId.isEmpty,
+			  let fromUri = json["from-uri"] as? String, !fromUri.isEmpty,
+			  let uuid = providerDelegate.uuids[callId],
+			  core.getCallByCallid(callId: callId)?.state == .PushIncomingReceived,
+			  let address = try? Factory.Instance.createAddress(addr: fromUri) else { return }
+		let pushName = (json["display-name"] as? String) ?? ""
+		let handle = TelecomManager.callKitHandle(core: core, address: address)
+		ContactsManager.shared.getFriendWithAddressInCoreQueue(address: address) { friend in
+			let name = friend?.name ?? (pushName.isEmpty ? handle.value : pushName)
+			Log.info("[TelecomManager] push for call-id [\(callId)]: showing its caller before the INVITE arrives")
+			self.providerDelegate.updateCall(uuid: uuid, handle: handle, displayName: name)
+		}
+	}
+
 	func startCallCallKit(core: Core, addr: Address?, isSas: Bool, isVideo: Bool, isConference: Bool = false) throws {
 		if addr == nil {
 			Log.info("Can not start a call with null address!")
@@ -131,8 +179,8 @@ class TelecomManager: ObservableObject {
 
 		if TelecomManager.callKitEnabled(core: core) {// && !nextCallIsTransfer != true {
 			let uuid = UUID()
-			let name = addr?.asStringUriOnly() ?? "Unknown"
-			let handle = CXHandle(type: .generic, value: addr?.asStringUriOnly() ?? "")
+			let handle = TelecomManager.callKitHandle(core: core, address: addr)
+			let name = addr?.displayName ?? (handle.value.isEmpty ? "Unknown" : handle.value)
 			let startCallAction = CXStartCallAction(call: uuid, handle: handle)
 			let transaction = CXTransaction(action: startCallAction)
 			
@@ -392,7 +440,7 @@ class TelecomManager: ObservableObject {
 		}
 	}
 	
-	func displayIncomingCall(call: Call?, handle: String, hasVideo: Bool, callId: String, displayName: String) {
+	func displayIncomingCall(call: Call?, handle: CXHandle, hasVideo: Bool, callId: String, displayName: String) {
 		let uuid = UUID()
 		let callInfo = CallInfo.newIncomingCallInfo(callId: callId)
 		
@@ -514,7 +562,9 @@ class TelecomManager: ObservableObject {
 		
 		if cstate == .PushIncomingReceived {
 			Log.info("PushIncomingReceived in core delegate, display callkit call")
-			TelecomManager.shared.displayIncomingCall(call: call, handle: "Calling", hasVideo: false, callId: callId, displayName: "Calling")
+			let placeholder = TelecomManager.callKitPlaceholder
+			TelecomManager.shared.displayIncomingCall(call: call, handle: CXHandle(type: .generic, value: placeholder), hasVideo: false,
+													  callId: callId, displayName: placeholder)
 		} else {
 			// let oldRemoteConfVideo = self.remoteConfVideo
 			
@@ -626,12 +676,14 @@ class TelecomManager: ObservableObject {
 						
 						if uuid != nil {
 							// Tha app is now registered, updated the call already existed.
-							self.providerDelegate.updateCall(uuid: uuid!, handle: addr!.asStringUriOnly(), hasVideo: self.remoteConfVideo, displayName: displayName)
+							self.providerDelegate.updateCall(uuid: uuid!, handle: TelecomManager.callKitHandle(core: core, address: addr),
+															 hasVideo: self.remoteConfVideo, displayName: displayName)
 						} else {
 							let videoEnabled = call.remoteParams?.videoEnabled ?? false
 							let isConference = call.callLog?.wasConference() ?? false
 							let videoDir = call.remoteParams?.videoDirection != MediaDirection.Inactive
-							self.displayIncomingCall(call: call, handle: addr!.asStringUriOnly(), hasVideo: videoEnabled && videoDir && !isConference, callId: callId, displayName: displayName)
+							self.displayIncomingCall(call: call, handle: TelecomManager.callKitHandle(core: core, address: addr),
+													 hasVideo: videoEnabled && videoDir && !isConference, callId: callId, displayName: displayName)
 						}
 					}
 				}
